@@ -1,3 +1,4 @@
+const { EventEmitter } = require('events')
 const mockRequire = require('mock-require')
 const sinon = require('sinon')
 require('should')
@@ -121,6 +122,7 @@ describe('appenders', function () {
         on: sinon.spy(),
         send: sinon.spy(),
         write: sinon.spy(),
+        resume: sinon.spy(),
       }
       mockRequire('dgram', { createSocket: () => socket })
       mockRequire('net', { createConnection: () => socket })
@@ -142,6 +144,88 @@ describe('appenders', function () {
       instance(message)
       const buffer = Buffer.from(JSON.stringify(message) + '\n')
       socket.write.should.be.calledWith(buffer)
+    })
+  })
+  describe('logstash tcp reconnect', function () {
+    const message = { time: '2', level: 'debug', category: '3', message: '4' }
+    let sockets, createConnection, clock, consoleError, logstash
+    beforeEach(function () {
+      sockets = []
+      createConnection = sinon.spy(() => {
+        const socket = new EventEmitter()
+        socket.write = sinon.spy()
+        socket.resume = sinon.spy()
+        socket.destroy = sinon.spy()
+        sockets.push(socket)
+        return socket
+      })
+      mockRequire('net', { createConnection })
+      logstash = mockRequire.reRequire('../appenders').logstash
+      clock = sinon.useFakeTimers()
+      consoleError = sinon.stub(console, 'error')
+    })
+    afterEach(function () {
+      consoleError.restore()
+      clock.restore()
+      mockRequire.stopAll()
+    })
+    it('should keep one connection while it works', function () {
+      const instance = logstash({ url: 'tcp://localhost:3000' })
+      instance(message)
+      instance(message)
+      createConnection.should.be.calledOnce()
+      createConnection.should.be.calledWith({ host: 'localhost', port: '3000' })
+      sockets[0].resume.should.be.called()
+      sockets[0].write.should.be.calledTwice()
+    })
+    it('should reconnect at once after logstash closes the connection', function () {
+      const instance = logstash({ url: 'tcp://localhost:3000' })
+      instance(message)
+      sockets[0].emit('end')
+      sockets[0].destroy.should.be.called()
+      instance(message)
+      createConnection.should.be.calledTwice()
+      sockets[1].write.should.be.calledOnce()
+    })
+    it('should reconnect after a failed write once the delay passes', function () {
+      const instance = logstash({ url: 'tcp://localhost:3000', reconnectDelay: 500 })
+      instance(message)
+      sockets[0].write.firstCall.args[1](new Error('This socket has been ended by the other party'))
+      sockets[0].destroy.should.be.called()
+      instance(message)
+      createConnection.should.be.calledOnce()
+      clock.tick(500)
+      instance(message)
+      createConnection.should.be.calledTwice()
+      sockets[1].write.should.be.calledOnce()
+    })
+    it('should wait before reconnecting after a socket error', function () {
+      const instance = logstash({ url: 'tcp://localhost:3000' })
+      instance(message)
+      sockets[0].emit('error', new Error('connect ECONNREFUSED'))
+      clock.tick(999)
+      instance(message)
+      createConnection.should.be.calledOnce()
+      clock.tick(1)
+      instance(message)
+      createConnection.should.be.calledTwice()
+    })
+    it('should report a broken connection once and keep its successor', function () {
+      const instance = logstash({ url: 'tcp://localhost:3000' })
+      instance(message)
+      instance(message)
+      const [first, second] = sockets[0].write.args.map(args => args[1])
+      first(new Error('write after end'))
+      second(new Error('write after end'))
+      consoleError.should.be.calledOnce()
+      clock.tick(1000)
+      instance(message)
+      sockets[0].emit('error', new Error('late'))
+      sockets[0].emit('close')
+      instance(message)
+      createConnection.should.be.calledTwice()
+      sockets[1].destroy.should.not.be.called()
+      sockets[1].write.should.be.calledTwice()
     })
   })
 })

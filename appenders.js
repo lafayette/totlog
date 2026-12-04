@@ -149,7 +149,7 @@ function mattermost ({ url, channel, username, icon }) {
   }
 }
 
-function logstash ({ url }) {
+function logstash ({ url, reconnectDelay = 1000 }) {
   if (!url) {
     throw new Error('URL is required.')
   }
@@ -188,24 +188,55 @@ function logstash ({ url }) {
     })
   }
 
+  // A broken connection is dropped and the next message opens a new one. Only the
+  // socket's 'error' used to drop it, so when logstash closed the connection
+  // gracefully (FIN, e.g. on restart) every later write failed with "This socket
+  // has been ended by the other party" until the process was restarted.
   let tcpSocket
+  let reconnectAt = 0
   function tcp (ev) {
     if (!tcpSocket) {
-      tcpSocket = net.createConnection({ host, port })
-      tcpSocket.on('error', error => {
-        log.error(`tcp socket error ${error.stack}`)
-        tcpSocket.destroy()
-        tcpSocket = null
-      })
-    }
-
-    const buffer = Buffer.from(JSON.stringify(ev) + '\n')
-    tcpSocket.write(buffer, error => {
-      if (!error) {
+      if (Date.now() < reconnectAt) {
         return
       }
-      log.error(`failed to send message to logstash due to ${error.stack}`)
+      tcpSocket = connectTcp()
+    }
+
+    const socket = tcpSocket
+    const buffer = Buffer.from(JSON.stringify(ev) + '\n')
+    socket.write(buffer, error => {
+      if (error) {
+        dropTcp(socket, `failed to send message to logstash due to ${error.stack}`, true)
+      }
     })
+  }
+
+  function connectTcp () {
+    const socket = net.createConnection({ host, port })
+    socket.on('error', error => dropTcp(socket, `tcp socket error ${error.stack}`, true))
+    socket.on('end', () => dropTcp(socket, 'logstash closed the connection', false))
+    socket.on('close', () => dropTcp(socket, null, false))
+    // logstash sends nothing, but 'end' only fires once the readable side is consumed
+    socket.resume()
+    return socket
+  }
+
+  // Events of a socket that was already replaced are ignored, so that one broken
+  // connection is reported once and never takes down its successor. After an error
+  // the reconnect waits reconnectDelay, so an unreachable logstash is not dialled on
+  // every message; after a graceful close it reconnects on the next message.
+  function dropTcp (socket, reason, failed) {
+    if (socket !== tcpSocket) {
+      return
+    }
+    tcpSocket = null
+    socket.destroy()
+    if (failed) {
+      reconnectAt = Date.now() + reconnectDelay
+    }
+    if (reason) {
+      log.error(reason)
+    }
   }
 
   function shutdownTcp () {
