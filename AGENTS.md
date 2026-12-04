@@ -8,15 +8,10 @@ Guidance for AI agents working in this repository.
 appenders. It has no runtime dependencies at all (`colors` is optional) and should stay that way —
 do not add one without asking first.
 
-## Branches
+## Node.js
 
-- `master` — main line, targets current Node.js. This is the branch you are on.
-- `legacy` — maintenance line for Node.js 8.
-
-Keep the two branches feature-equivalent: when you add or change an appender on one, port it to the
-other, adapting only syntax, tooling and formatting.
-
-## This branch: current Node.js
+`master` is the only line and targets current Node.js. The old `legacy` branch for Node.js 8 is no
+longer used: do not port changes to it.
 
 - Modern syntax is fine, but stay inside the Node core API — no new dependencies.
 - Toolchain: ESLint 9 flat config (`eslint.config.mjs`), Mocha 10, `nyc`, `mock-require` 3.

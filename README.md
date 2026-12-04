@@ -63,12 +63,9 @@ defaults configured for the webhook.
 default), keeping the first and the last half rather than just the beginning — for a long error the
 actual cause is usually at the end.
 
-## Branches
-
-- `master` — current Node.js.
-- `legacy` — Node.js 8.
-
-Both carry the same appenders; see [AGENTS.md](AGENTS.md) for contribution rules.
+The TCP `logstash` appender drops a broken connection (an error, a failed write, or logstash
+closing it) and opens a new one on the next message. After an error it waits `reconnectDelay`
+milliseconds first (1000 by default), so an unreachable logstash is not dialled on every message.
 
 ## License
 
